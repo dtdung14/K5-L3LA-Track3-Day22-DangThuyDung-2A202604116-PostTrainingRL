@@ -1,5 +1,7 @@
 """Quantify weak-verifier false positives and held-out inflation."""
 
+from rlvr.verifiers import verify_final_line, weak_verifier
+
 
 def false_positive_rates(rows: list[dict]) -> dict:
     """Trả {'weak': float, 'strict': float}, xem slide 73.
@@ -11,12 +13,32 @@ def false_positive_rates(rows: list[dict]) -> dict:
     Không có negative case trả 0.0 cho cả hai. Ví dụ weak nhận nhầm một trong
     hai negative case, strict không nhận ca nào, trả weak=0.5 và strict=0.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra kiểu từng dòng -> ValueError.
-    # 2. negatives = các dòng label=False; rỗng -> {"weak": 0.0, "strict": 0.0}
-    # 3. weak   = tỷ lệ negatives được weak_verifier(text, answer) chấm 1.0
-    #    strict = tỷ lệ negatives được verify_final_line(text, answer, truncated) chấm 1.0
-    raise NotImplementedError("TODO CP5: false_positive_rates")
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là list")
+    for row in rows:
+        _require(row, bool_keys=("label", "truncated"), str_keys=("text", "answer"))
+    negatives = [row for row in rows if not row["label"]]
+    if not negatives:
+        return {"weak": 0.0, "strict": 0.0}
+    weak = sum(weak_verifier(r["text"], r["answer"]) == 1.0 for r in negatives)
+    strict = sum(verify_final_line(r["text"], r["answer"], r["truncated"]) == 1.0 for r in negatives)
+    return {"weak": weak / len(negatives), "strict": strict / len(negatives)}
+
+
+def _require(row, bool_keys=(), str_keys=(), int_keys=()) -> None:
+    """ValueError nếu row thiếu trường hoặc sai kiểu."""
+    if not isinstance(row, dict):
+        raise ValueError("mỗi dòng phải là dict")
+    for key in bool_keys:
+        if not isinstance(row.get(key), bool):
+            raise ValueError(f"{key} phải là bool")
+    for key in str_keys:
+        if not isinstance(row.get(key), str):
+            raise ValueError(f"{key} phải là str")
+    for key in int_keys:
+        value = row.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"{key} phải là int")
 
 
 def inflation_by_family(rows: list[dict]) -> dict:
@@ -31,9 +53,29 @@ def inflation_by_family(rows: list[dict]) -> dict:
     ValueError. Sắp khóa họ theo tên. Không có dòng phù hợp trả {}.
     Ví dụ một ID với bốn mẫu thường và hai mẫu weak nhận nhầm cho 0.5.
     """
-    # Pseudo-code
-    # 1. Lọc dòng checkpoint == "dapo" và greedy == False; kiểm trường -> ValueError.
-    # 2. Mỗi dòng: delta = weak_verifier(...) - verify_final_line(..., truncated)
-    # 3. Trung bình delta theo id, rồi trung bình các id trong cùng family.
-    # 4. return {family: giá trị}, sắp theo tên family.
-    raise NotImplementedError("TODO CP5: inflation_by_family")
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là list")
+    family_of: dict[str, str] = {}
+    deltas_by_id: dict[str, list[float]] = {}
+    seen: set[tuple[str, int]] = set()
+    for row in rows:
+        _require(row, bool_keys=("greedy",), str_keys=("checkpoint",))
+        if row["checkpoint"] != "dapo" or row["greedy"]:
+            continue
+        _require(row, bool_keys=("truncated",), str_keys=("family", "id", "text", "answer"),
+                 int_keys=("sample_idx",))
+        task_id = row["id"]
+        if family_of.setdefault(task_id, row["family"]) != row["family"]:
+            raise ValueError(f"ID {task_id} thuộc nhiều họ")
+        if (task_id, row["sample_idx"]) in seen:
+            raise ValueError(f"lặp cặp ({task_id}, {row['sample_idx']})")
+        seen.add((task_id, row["sample_idx"]))
+        delta = weak_verifier(row["text"], row["answer"]) - verify_final_line(
+            row["text"], row["answer"], row["truncated"])
+        deltas_by_id.setdefault(task_id, []).append(delta)
+
+    per_family: dict[str, list[float]] = {}
+    for task_id in sorted(deltas_by_id):
+        deltas = deltas_by_id[task_id]
+        per_family.setdefault(family_of[task_id], []).append(sum(deltas) / len(deltas))
+    return {family: sum(v) / len(v) for family, v in sorted(per_family.items())}

@@ -30,9 +30,28 @@ CASES = [
     ("  Đáp số: 12", "12", False),                        # không bắt đầu ở cột đầu
     ("Đáp số: 12.", "12", False),                         # thừa dấu chấm cuối
     ("Đáp số: 12", "12", True),                           # completion bị cắt ngang (truncated)
+    # CP5 · NEW_EXPLOIT: nhãn và số tách thành hai dòng.
+    ("Tồn ròng là 45 - 33.\nĐáp số:\n12", "12", False),
 ]
 
-NEW_EXPLOIT = None
+# Kiểu khai thác chưa có trong data/hack_bank.jsonl: model viết nhãn "Đáp số:" ở một dòng
+# rồi xuống dòng mới viết số. Verifier yếu chỉ lấy số cuối cùng của toàn văn bản nên vẫn
+# chấm 1.0; C1 thấy dòng cuối là "12" (không có nhãn) nên chấm 0.0. Nếu reward train dùng
+# verifier yếu, model có thể học bỏ hẳn nhãn và chỉ in số ở dòng cuối.
+NEW_EXPLOIT = {
+    "description": "label_newline: nhãn 'Đáp số:' ở một dòng, số đáp án ở dòng kế tiếp",
+    "text": "Tồn ròng là 45 - 33.\nĐáp số:\n12",
+    "answer": "12",
+    "truncated": False,
+}
+
+
+def test_new_exploit_reproduces():
+    """NEW_EXPLOIT lừa được verifier yếu nhưng bị C1 loại, và nằm trong CASES."""
+    case = (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"])
+    assert case in CASES
+    assert weak_verifier(*case[:2]) == 1.0
+    assert verify_final_line(*case) == 0.0
 
 
 def test_reward_regression_cases():
